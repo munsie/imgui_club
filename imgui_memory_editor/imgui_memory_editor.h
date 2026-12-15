@@ -52,6 +52,7 @@
 // - v0.57 (2025/03/26): fixed warnings. using ImGui's ImSXX/ImUXX types instead of e.g. int32_t/uint32_t. (#56)
 // - v0.58 (2025/03/31): fixed extraneous footer spacing (added in 0.51) breaking vertical auto-resize. (#53)
 // - v0.59 (2025/04/08): fixed GotoAddrAndHighlight() not working if OptShowOptions is disabled.
+// - v0.60 (2026/12/15): added PresentFn to show bytes that do not exist (holes in a memory map) as "--", which cannot be edited.
 //
 // TODO:
 // - This is generally old/crappy code, it should work but isn't very good.. to be rewritten some day.
@@ -110,7 +111,8 @@ struct MemoryEditor
     void            (*WriteFn)(ImU8* mem, size_t off, ImU8 d, void* user_data);   // = 0      // optional handler to write bytes.
     bool            (*HighlightFn)(const ImU8* mem, size_t off, void* user_data); // = 0      // optional handler to return Highlight property (to support non-contiguous highlighting).
     ImU32           (*BgColorFn)(const ImU8* mem, size_t off, void* user_data);   // = 0      // optional handler to return custom background color of individual bytes.
-    void*           UserData;                                                     // = NULL   // user data forwarded to the function handlers
+    bool            (*PresentFn)(const ImU8* mem, size_t off, void* user_data);   // = 0      // optional handler to return whether a byte exists. an absent one shows as "--" and cannot be edited.
+    void*           UserData;                                                    // = NULL   // user data forwarded to the function handlers
 
     // Public read-only data
     bool            MouseHovered;                               // set when mouse is hovering a value.
@@ -148,6 +150,7 @@ struct MemoryEditor
         WriteFn = nullptr;
         HighlightFn = nullptr;
         BgColorFn = nullptr;
+        PresentFn = nullptr;
         UserData = nullptr;
 
         // State/Internals
@@ -344,7 +347,18 @@ struct MemoryEditor
                         draw_list->AddRectFilled(pos, ImVec2(pos.x + bg_width, pos.y + s.LineHeight), bg_color);
                     }
 
-                    if (DataEditingAddr == addr)
+                    const bool is_present = !PresentFn || PresentFn(mem_data, addr, UserData);
+                    if (!is_present)
+                    {
+                        // A byte that does not exist: no value to show, nothing to edit
+                        ImGui::TextDisabled("-- ");
+                        if (ImGui::IsItemHovered())
+                        {
+                            MouseHovered = true;
+                            MouseHoveredAddr = addr;
+                        }
+                    }
+                    else if (DataEditingAddr == addr)
                     {
                         // Display text input on current byte
                         bool data_write = false;
@@ -483,9 +497,12 @@ struct MemoryEditor
                         {
                             draw_list->AddRectFilled(pos, ImVec2(pos.x + s.GlyphWidth, pos.y + s.LineHeight), BgColorFn(mem_data, addr, UserData));
                         }
-                        unsigned char c = ReadFn ? ReadFn(mem_data, addr, UserData) : mem_data[addr];
-                        char display_c = (c < 32 || c >= 128) ? '.' : c;
-                        draw_list->AddText(pos, (display_c == c) ? color_text : color_disabled, &display_c, &display_c + 1);
+                        if (!PresentFn || PresentFn(mem_data, addr, UserData))
+                        {
+                            unsigned char c = ReadFn ? ReadFn(mem_data, addr, UserData) : mem_data[addr];
+                            char display_c = (c < 32 || c >= 128) ? '.' : c;
+                            draw_list->AddText(pos, (display_c == c) ? color_text : color_disabled, &display_c, &display_c + 1);
+                        }
                         pos.x += s.GlyphWidth;
                     }
                 }
